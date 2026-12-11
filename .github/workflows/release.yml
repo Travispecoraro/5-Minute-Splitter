@@ -1,0 +1,48 @@
+# Builds the Windows download and puts it on the Releases page.
+# Runs on every push to the main branch, or by hand from the Actions tab.
+name: Release
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Get ffmpeg
+        shell: pwsh
+        run: |
+          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path xof5minuteclips | Out-Null
+          Copy-Item target/release/xof5minuteclips.exe xof5minuteclips/xof5minuteclips.exe
+          $ffmpeg = Get-ChildItem -Path ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          Copy-Item $ffmpeg.FullName xof5minuteclips/ffmpeg.exe
+          Copy-Item LICENSE xof5minuteclips/LICENSE.txt
+          Copy-Item THIRD_PARTY.txt xof5minuteclips/THIRD_PARTY.txt
+          Compress-Archive -Path xof5minuteclips -DestinationPath xof5minuteclips-windows.zip
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: "x#of5minuteclips ${{ env.VERSION }}"
+          body: Download **xof5minuteclips-windows.zip**, unzip it, and double-click **xof5minuteclips.exe**.
+          files: xof5minuteclips-windows.zip
