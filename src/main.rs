@@ -1,6 +1,9 @@
 //! x#of5minuteclips: drop a video in, get clips of at most 5 minutes out.
 //!
 //! The video is cut with ffmpeg using stream copy, so nothing is re-encoded.
+//! Without re-encoding a video can only be cut on a keyframe, so ffprobe lists
+//! the keyframes first and every cut goes on the last keyframe at or before the
+//! 5 minute mark. That way no clip is ever longer than 5 minutes.
 //! Clips are written to a `<name>_clips` folder next to the original file.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -26,7 +29,7 @@ fn main() -> eframe::Result {
         let mut failed = false;
         for file in &files {
             match split(file) {
-                Ok((dir, count)) => println!("{} -> {}", clip_count(count), dir.display()),
+                Ok(done) => println!("{} -> {}", done.summary(), done.dir.display()),
                 Err(e) => {
                     eprintln!("{}: {e}", file.display());
                     failed = true;
@@ -116,9 +119,9 @@ fn run_batch(files: &[PathBuf], state: &Arc<Mutex<State>>, ctx: &egui::Context) 
         ctx.request_repaint();
 
         results.push(match split(file) {
-            Ok((dir, count)) => {
-                open_folder(&dir);
-                format!("{name}: {}", clip_count(count))
+            Ok(done) => {
+                open_folder(&done.dir);
+                format!("{name}: {}", done.summary())
             }
             Err(e) => format!("{name}: {e}"),
         });
@@ -130,8 +133,110 @@ fn run_batch(files: &[PathBuf], state: &Arc<Mutex<State>>, ctx: &egui::Context) 
     ctx.request_repaint();
 }
 
-/// Cuts `input` into clips and returns the output folder and the number of clips.
-fn split(input: &Path) -> Result<(PathBuf, usize), String> {
+/// Result of splitting one video.
+struct Split {
+    dir: PathBuf,
+    clips: usize,
+    /// Clips over 5 minutes. Only happens when the video itself has no
+    /// keyframe for more than 5 minutes, so there is nowhere to cut.
+    over: usize,
+}
+
+impl Split {
+    fn summary(&self) -> String {
+        match self.over {
+            0 => clip_count(self.clips),
+            n => format!(
+                "{}, {n} over 5:00 (the video has no place to cut there)",
+                clip_count(self.clips)
+            ),
+        }
+    }
+}
+
+/// Picks where to cut. Each cut is the last keyframe at or before 5 minutes
+/// after the previous cut, so every clip is 5 minutes or less. If there is no
+/// keyframe in that window, the next keyframe after it is used instead and
+/// that clip is counted as over.
+fn plan_cuts(keyframes: &[f64], duration: f64, clip: f64) -> (Vec<f64>, usize) {
+    let mut cuts = Vec::new();
+    let mut over = 0;
+    let mut last = 0.0;
+    // A tiny tolerance so a keyframe sitting right on the 5:00 mark still counts.
+    let eps = 0.0005;
+    while duration - last > clip + eps {
+        let limit = last + clip + eps;
+        let next = keyframes
+            .iter()
+            .copied()
+            .rev()
+            .find(|&k| k > last + eps && k <= limit)
+            .or_else(|| {
+                over += 1;
+                keyframes.iter().copied().find(|&k| k > limit)
+            });
+        match next {
+            Some(k) => {
+                cuts.push(k);
+                last = k;
+            }
+            None => break, // no keyframe left: the rest is one clip
+        }
+    }
+    (cuts, over)
+}
+
+/// Video length and keyframe times in seconds, measured from the start of the
+/// video the same way ffmpeg counts when it writes the clips.
+fn probe(input: &Path) -> Result<(Vec<f64>, f64), String> {
+    let output = command(&tool_path("ffprobe"))
+        .args(["-v", "error", "-select_streams", "V:0"])
+        .args(["-show_entries", "format=start_time,duration:packet=pts_time,flags"])
+        .args(["-of", "compact=p=0:nk=0"])
+        .arg(input)
+        .output()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "ffprobe is not installed, it comes with ffmpeg (see the README)".to_string()
+            }
+            _ => format!("could not run ffprobe ({e})"),
+        })?;
+    if !output.status.success() {
+        return Err("could not read this file, is it a video?".into());
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let field = |line: &str, key: &str| -> Option<String> {
+        line.split('|')
+            .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=').map(str::to_string))
+    };
+    let mut keyframes = Vec::new();
+    let (mut start, mut duration) = (0.0, 0.0);
+    for line in text.lines() {
+        if line.contains("flags=") {
+            let key = field(line, "flags").is_some_and(|f| f.starts_with('K'));
+            if let (true, Some(t)) = (key, field(line, "pts_time").and_then(|t| t.parse().ok())) {
+                keyframes.push(t);
+            }
+        } else {
+            if let Some(v) = field(line, "start_time").and_then(|v| v.parse().ok()) {
+                start = v;
+            }
+            if let Some(v) = field(line, "duration").and_then(|v| v.parse().ok()) {
+                duration = v;
+            }
+        }
+    }
+    if keyframes.is_empty() || duration <= 0.0 {
+        return Err("could not find the video in this file".into());
+    }
+    let mut keyframes: Vec<f64> = keyframes.iter().map(|k| k - start).collect();
+    keyframes.sort_by(|a, b| a.total_cmp(b));
+    Ok((keyframes, duration))
+}
+
+/// Cuts `input` into clips of at most 5 minutes.
+fn split(input: &Path) -> Result<Split, String> {
     if input.is_dir() {
         return Err("that is a folder, drop a video file".into());
     }
@@ -146,6 +251,8 @@ fn split(input: &Path) -> Result<(PathBuf, usize), String> {
         .to_string_lossy()
         .to_string();
     let ext = output_extension(input);
+    let (keyframes, duration) = probe(input)?;
+    let (cuts, over) = plan_cuts(&keyframes, duration, CLIP_SECONDS as f64);
     let dir = input.with_file_name(format!("{stem}_clips"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create folder ({e})"))?;
 
@@ -154,13 +261,24 @@ fn split(input: &Path) -> Result<(PathBuf, usize), String> {
     let pattern = format!("{}_%03d.{ext}", stem.replace('%', "%%"));
     let started = SystemTime::now();
 
-    let output = command(&ffmpeg_path())
+    // segment_times cuts on the first keyframe at or after each time. Each time
+    // is a keyframe already, moved a hair earlier so rounding can never skip it.
+    let times = if cuts.is_empty() {
+        format!("{}", duration + 1.0) // one clip, no cut
+    } else {
+        cuts.iter()
+            .map(|c| format!("{:.6}", (c - 0.001).max(0.0)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+
+    let output = command(&tool_path("ffmpeg"))
         .current_dir(&dir)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(input)
         // 0:V = real video streams only (skips cover art), 0:a? = audio if there is any.
         .args(["-map", "0:V", "-map", "0:a?", "-c", "copy"])
-        .args(["-f", "segment", "-segment_time", &CLIP_SECONDS.to_string()])
+        .args(["-f", "segment", "-segment_times", &times])
         .args(["-segment_start_number", "1", "-reset_timestamps", "1"])
         .arg(pattern)
         .output();
@@ -192,10 +310,11 @@ fn split(input: &Path) -> Result<(PathBuf, usize), String> {
 
     let prefix = format!("{stem}_");
     let suffix = format!(".{ext}");
-    Ok((
-        dir.clone(),
-        count_new_clips(&dir, &prefix, &suffix, started),
-    ))
+    Ok(Split {
+        clips: count_new_clips(&dir, &prefix, &suffix, started),
+        dir,
+        over,
+    })
 }
 
 /// Clips keep the original extension. A few extensions confuse ffmpeg's
@@ -247,26 +366,27 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Finds ffmpeg. An ffmpeg sitting next to the app wins (the Windows download
-/// ships one). Then the usual Homebrew spots, because apps opened from Finder
-/// do not get the shell PATH. Then whatever is on PATH.
-fn ffmpeg_path() -> PathBuf {
+/// Finds ffmpeg or ffprobe. One sitting next to the app wins (the Windows
+/// download ships both). Then the usual Homebrew spots, because apps opened
+/// from Finder do not get the shell PATH. Then whatever is on PATH.
+fn tool_path(tool: &str) -> PathBuf {
     let name = if cfg!(windows) {
-        "ffmpeg.exe"
+        format!("{tool}.exe")
     } else {
-        "ffmpeg"
+        tool.to_string()
     };
     if let Some(bundled) = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
     {
         if bundled.is_file() {
             return bundled;
         }
     }
-    for path in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
-        if Path::new(path).is_file() {
-            return path.into();
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let path = Path::new(dir).join(&name);
+        if path.is_file() {
+            return path;
         }
     }
     name.into()

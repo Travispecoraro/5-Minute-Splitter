@@ -33,6 +33,8 @@ jobs:
           Copy-Item target/release/xof5minuteclips.exe xof5minuteclips/xof5minuteclips.exe
           $ffmpeg = Get-ChildItem -Path ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           Copy-Item $ffmpeg.FullName xof5minuteclips/ffmpeg.exe
+          $ffprobe = Get-ChildItem -Path ffmpeg -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          Copy-Item $ffprobe.FullName xof5minuteclips/ffprobe.exe
           Copy-Item LICENSE xof5minuteclips/LICENSE.txt
           Copy-Item THIRD_PARTY.txt xof5minuteclips/THIRD_PARTY.txt
           Compress-Archive -Path xof5minuteclips -DestinationPath xof5minuteclips-windows.zip

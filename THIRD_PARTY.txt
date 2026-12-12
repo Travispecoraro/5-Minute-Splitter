@@ -1,10 +1,10 @@
-The Windows download of x#of5minuteclips includes ffmpeg.exe.
+The Windows download of x#of5minuteclips includes ffmpeg.exe and ffprobe.exe.
 
-ffmpeg.exe is not part of x#of5minuteclips. It comes from the FFmpeg project
+ffmpeg.exe and ffprobe.exe are not part of x#of5minuteclips. It comes from the FFmpeg project
 (https://ffmpeg.org) and is licensed under the GNU Lesser General Public
 License (LGPL) version 2.1 or later: https://www.gnu.org/licenses/lgpl-2.1.html
 
 The build included is the win64 LGPL build from
 https://github.com/FFmpeg-Builds/FFmpeg-Builds, which also links to the source code.
 
-You can swap in your own ffmpeg.exe by replacing the file next to xof5minuteclips.exe.
+You can swap in your own ffmpeg.exe and ffprobe.exe by replacing the files next to xof5minuteclips.exe.

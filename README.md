@@ -20,7 +20,7 @@ I made this for my own use. It does one thing.
 2. Unzip it.
 3. Double-click `xof5minuteclips.exe`.
 
-Nothing to install. Keep `ffmpeg.exe` in the same folder as `xof5minuteclips.exe`.
+Nothing to install. Keep `ffmpeg.exe` and `ffprobe.exe` in the same folder as `xof5minuteclips.exe`.
 
 The first time, Windows may show a blue "Windows protected your PC" box because the app is not signed. Click **More info**, then **Run anyway**.
 
@@ -34,7 +34,8 @@ You can drop more than one video at once. They are split one after another. On W
 
 ## Good to know
 
-- **Clips can run a fraction of a second over 5:00.** A video can only be cut on a keyframe without re-encoding, so each cut lands on the first keyframe after the 5 minute mark. For most videos that is well under a second. For videos with few keyframes, like some screen recordings, it can be a few seconds.
+- **No clip is longer than 5:00.** Without re-encoding, a video can only be cut on a keyframe, so each cut goes on the last keyframe at or before the 5 minute mark. Most clips come out at 5:00 or a hair under. If a video has few keyframes, like some screen recordings, clips can be a few seconds short, and you may get one extra clip at the end.
+- **The one exception:** a video with no keyframe at all for more than 5 minutes has nowhere to cut. The app still splits it and tells you how many clips ran over.
 - **Splitting the same video again overwrites the old clips.**
 - **Subtitles are not copied.** Clips keep the video and audio.
 
@@ -66,7 +67,7 @@ You only need this if you want to change the code. Install [Rust](https://rustup
 cargo build --release
 ```
 
-The app is `target\release\xof5minuteclips.exe`. Put an `ffmpeg.exe` next to it, or install ffmpeg with `winget install ffmpeg`.
+The app is `target\release\xof5minuteclips.exe`. Put `ffmpeg.exe` and `ffprobe.exe` next to it, or install ffmpeg with `winget install ffmpeg` (it comes with ffprobe).
 
 To change the clip length, edit `CLIP_SECONDS` at the top of `src/main.rs`.
 
