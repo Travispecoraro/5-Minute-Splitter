@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/thumbnail.png" width="480" alt="x#of5minuteclips"></p>
 
-# x#of5minuteclips
+# 5-Minute-Splitter
 
 Drag a video in. Get clips of at most 5 minutes out.
 
